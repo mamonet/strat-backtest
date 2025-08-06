@@ -1,0 +1,86 @@
+# deploy/consumer-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dlp-consumer
+  labels:
+    app.kubernetes.io/name: dlp-consumer
+    app.kubernetes.io/part-of: distributed-log-pipeline
+spec:
+  # Replicas track partition count. More replicas than partitions leaves members
+  # idle: a partition has exactly one owner in the group.
+  replicas: 6
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dlp-consumer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dlp-consumer
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: consumer
+          image: registry.internal/dlp/consumer:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # Pod identity, useful in the group member id and in logs.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Tunables: non-sensitive, ConfigMap.
+            - name: KAFKA_TOPIC
+              valueFrom:
+                configMapKeyRef:
+                  name: dlp-config
+                  key: topic
+            - name: KAFKA_GROUP_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: dlp-config
+                  key: groupId
+            - name: BATCH_SIZE
+              valueFrom:
+                configMapKeyRef:
+                  name: dlp-config
+                  key: batchSize
+            - name: WORKER_COUNT
+              valueFrom:
+                configMapKeyRef:
+                  name: dlp-config
+                  key: workerCount
+            # Endpoints and credentials: Secret only, never in the ConfigMap and
+            # never as container args (args show up in `kubectl describe`).
+            - name: KAFKA_BROKERS
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: brokers
+            - name: KAFKA_SECURITY_PROTOCOL
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: securityProtocol
+            - name: KAFKA_SASL_MECHANISM
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: saslMechanism
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: saslUsername
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: saslPassword
