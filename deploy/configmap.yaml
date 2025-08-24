@@ -1,0 +1,24 @@
+# deploy/configmap.yaml
+# Non-sensitive tunables only. Brokers and credentials live in
+# deploy/secret.yaml; putting an endpoint here makes it readable by anything
+# that can list ConfigMaps in the namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dlp-config
+  labels:
+    app.kubernetes.io/part-of: distributed-log-pipeline
+data:
+  topic: "events.raw"
+
+  # One group id across all consumer replicas. Changing it makes the whole fleet
+  # a new group with no committed offsets, which replays from auto.offset.reset.
+  groupId: "dlp-consumer"
+
+  # Records per fetch/commit batch. Larger amortizes the commit round trip but
+  # raises replay volume on a crash and adds latency before the batch closes.
+  batchSize: "500"
+
+  # Worker threads per pod. One worker owns a partition at a time, so going above
+  # the partitions this pod is assigned just leaves threads parked.
+  workerCount: "4"
