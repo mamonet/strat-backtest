@@ -13,11 +13,31 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: dlp-consumer
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Every pod that leaves or joins triggers a group rebalance, and during a
+      # rebalance nobody consumes. maxUnavailable: 1 with maxSurge: 0 keeps that
+      # to one rebalance at a time. Surging would add a member and then remove
+      # one, doubling the rebalances per pod replaced.
+      maxUnavailable: 1
+      maxSurge: 0
+  minReadySeconds: 15
   template:
     metadata:
       labels:
         app.kubernetes.io/name: dlp-consumer
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
     spec:
+      # Long enough to finish in-flight records, commit the processed offsets,
+      # and leave the group cleanly on SIGTERM. A hard kill instead leaves the
+      # member to time out on session.timeout.ms, and every partition it held
+      # stalls for that window before anyone picks it up. Sized above the commit
+      # path plus the session timeout.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -30,13 +50,16 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           env:
-            # Pod identity, useful in the group member id and in logs.
             - name: POD_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            # Tunables: non-sensitive, ConfigMap.
             - name: KAFKA_TOPIC
               valueFrom:
                 configMapKeyRef:
@@ -84,3 +107,52 @@ spec:
                 secretKeyRef:
                   name: dlp-kafka-credentials
                   key: saslPassword
+          # Ready only once connected AND holding partitions. A connected member
+          # with an empty assignment does no work, so marking it ready would let
+          # the rollout kill the next pod mid-rebalance and compound the churn.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # Liveness only checks that the poll loop is turning. It must not test
+          # the broker: during a broker outage a broker-aware liveness probe
+          # restarts every replica at once and turns an outage into a crashloop.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          # Requests reflect steady-state hot path; limits leave headroom for a
+          # backlog burn-down. No CPU limit on purpose: throttling the poll loop
+          # stalls heartbeats and gets the member evicted from the group.
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              memory: "1Gi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          lifecycle:
+            preStop:
+              exec:
+                # Flip readiness false and let endpoints drain before SIGTERM
+                # starts the group leave.
+                command: ["/bin/sh", "-c", "sleep 5"]
+      volumes:
+        - name: tmp
+          emptyDir: {}
