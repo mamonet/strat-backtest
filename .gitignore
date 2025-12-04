@@ -1,0 +1,53 @@
+# .gitignore
+
+# Build output
+build/
+build-*/
+out/
+install/
+
+# CMake artifacts
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+_deps/
+*.cmake.in.tmp
+
+# Compiled objects and libraries
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.d
+
+# Tooling
+compile_commands.json
+.cache/
+.ccache/
+.clangd/
+*.gcda
+*.gcno
+perf.data*
+
+# Logs and local runs
+*.log
+core
+core.*
+
+# Local secrets and overrides. Real broker creds come from the secret manager;
+# nothing resembling them belongs in the tree.
+.env
+.env.*
+*.local.yaml
+deploy/*-secret-real.yaml
+
+# Editors
+.vscode/
+.idea/
+*.swp
+.DS_Store
