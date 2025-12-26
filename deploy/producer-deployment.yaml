@@ -1,0 +1,121 @@
+# deploy/producer-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dlp-producer
+  labels:
+    app.kubernetes.io/name: dlp-producer
+    app.kubernetes.io/part-of: distributed-log-pipeline
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dlp-producer
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Producers are not group members, so a surge costs nothing here. Keep
+      # capacity up through the roll.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dlp-producer
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Drain the local produce queue and wait for delivery reports before exit.
+      # Records still in librdkafka's queue at kill time are lost, acks or not.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: producer
+          image: registry.internal/dlp/producer:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: KAFKA_TOPIC
+              valueFrom:
+                configMapKeyRef:
+                  name: dlp-config
+                  key: topic
+            - name: BATCH_SIZE
+              valueFrom:
+                configMapKeyRef:
+                  name: dlp-config
+                  key: batchSize
+            # acks=all plus min.insync.replicas on the topic: a produce is only
+            # done once the ISR has it, so a broker loss does not drop records.
+            - name: PRODUCER_ACKS
+              value: "all"
+            - name: KAFKA_BROKERS
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: brokers
+            - name: KAFKA_SECURITY_PROTOCOL
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: securityProtocol
+            - name: KAFKA_SASL_MECHANISM
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: saslMechanism
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: saslUsername
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dlp-kafka-credentials
+                  key: saslPassword
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            failureThreshold: 3
+          # Memory request covers the produce queue (queue.buffering.max.kbytes)
+          # plus batching headroom. Undersize it and the queue backs up into
+          # produce() errors under load.
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              memory: "512Mi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
